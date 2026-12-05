@@ -117,6 +117,26 @@ _BOMB_EVENT_MAP = {
 }
 _EXPLODE_REASONS = ("target_bombed", "bomb_exploded")
 
+
+class AwpyVersionError(RuntimeError):
+    """The installed AWPy major version does not implement this parser's API."""
+
+
+def _awpy3_module():
+    """Import the supported AWPy major version; AWPy 2 can silently yield empty data."""
+    import awpy
+    version = str(getattr(awpy, "__version__", "0"))
+    try:
+        major = int(version.split(".", 1)[0])
+    except ValueError:
+        major = 0
+    if major != 3:
+        raise AwpyVersionError(
+            f"Crosshair's demo parser requires awpy>=3.1,<4; found awpy {version}. "
+            "Run it with the repository .venv\\Scripts\\python.exe."
+        )
+    return awpy
+
 # ── quarantine (P1.4.1) ───────────────────────────────────────────────────────
 # config.yaml has no quarantine keys yet (Appendix D lists none), so the thresholds
 # live here. Move them to config when Appendix D gains them.
@@ -287,7 +307,7 @@ def header_info(path, *, demo=None, with_roster: bool = False) -> dict:
     if demo is None:
         if not p.is_file():
             raise FileNotFoundError(f"demo not found: {p}")
-        import awpy                      # imported lazily: tests never need the backend
+        awpy = _awpy3_module()           # imported lazily: tests never need the backend
         demo = awpy.Demo(p)
     info = _basic_meta(_header_dict(demo))
     if with_roster:
@@ -314,7 +334,7 @@ def _first_finite(*vals):
     return None
 
 
-def quarantine_check(meta: dict, known_maps=None) -> str | None:
+def quarantine_check(meta: dict, known_maps=None, *, allowed_tick_rates=(EXPECTED_TICK_RATE,)) -> str | None:
     """First failing P1.4.1 rule as a reason string, or None when the demo passes.
     Keys absent from `meta` are not judged (a header-only dict has no n_rounds), but a
     present-and-None tick rate or map fails: it could not be verified."""
@@ -323,7 +343,8 @@ def quarantine_check(meta: dict, known_maps=None) -> str | None:
         known_maps = ACTIVE_POOL
     if "tick_rate" in meta:
         rate = _first_finite(meta.get("tick_rate_raw"), meta.get("tick_rate"))
-        if rate is None or abs(rate - EXPECTED_TICK_RATE) > TICK_RATE_TOL:
+        if rate is None or not any(abs(rate - allowed) <= TICK_RATE_TOL
+                                   for allowed in allowed_tick_rates):
             return "tick_rate_not_128"
     if "n_rounds" in meta and (meta["n_rounds"] is None or meta["n_rounds"] < MIN_ROUNDS):
         return "too_few_rounds"
@@ -484,6 +505,11 @@ def _build_ticks(snap: pl.DataFrame, kills: pl.DataFrame, damages: pl.DataFrame,
     # Rows without a ct/t side (spectators, casters) are not players of the match.
     s = snap.filter(_side(snap, "side").is_not_null())
     health = _col(s, "health", dtype=pl.Int32)
+    inventory = _col(s, "inventory")
+    # AWPy 3.1 exposed inventory as a list; AWPy 3.3 serializes the same slot-ordered
+    # loadout as a comma-separated string. Normalize both to the parser's A.1 list.
+    inventory = (inventory.str.split(",") if s.schema.get("inventory") == STR
+                 else inventory.cast(pl.List(STR), strict=False))
     t = s.select(
         "tick", "round_num", "steamid",
         _col(s, "name").cast(STR).alias("name"),
@@ -499,7 +525,7 @@ def _build_ticks(snap: pl.DataFrame, kills: pl.DataFrame, damages: pl.DataFrame,
         _col(s, "has_bomb", dtype=BOOL).alias("has_c4"),
         (health > 0).fill_null(False).alias("is_alive"),
         _col(s, "active_weapon").cast(STR).alias("active_weapon"),
-        _col(s, "inventory").cast(pl.List(STR), strict=False).alias("inventory"),
+        inventory.alias("inventory"),
         _col(s, "money").alias("money"),
         _col(s, "equipment_value").alias("equipment_value"),
         _col(s, "is_scoped", dtype=BOOL).alias("is_scoped"),
@@ -1005,7 +1031,7 @@ def parse(path, *, demo=None, footsteps: bool = True) -> tuple[dict[str, pl.Data
     if demo is None:
         if not p.is_file():
             raise FileNotFoundError(f"demo not found: {p}")
-        import awpy
+        awpy = _awpy3_module()
         demo = awpy.Demo(p)
     if hasattr(demo, "load"):
         # One call so awpy can share decode passes between compatible datasets.

@@ -102,19 +102,23 @@ def _write(path: Path, out: Path, tables: dict, meta: dict, timings: dict) -> No
 
 # ── one demo ──────────────────────────────────────────────────────────────────
 
-def quarantine_reason(path: Path, header_fn: HeaderFn | None = None) -> str | None:
+def quarantine_reason(path: Path, header_fn: HeaderFn | None = None,
+                      allowed_tick_rates=(awpy3_parser.EXPECTED_TICK_RATE,)) -> str | None:
     """P1.4.1 on the header + roster: the failing rule, `header_unreadable` when the
     header cannot be read, None when the demo passes."""
     header_fn = header_fn or awpy3_parser.header_info
     try:
         info = header_fn(path, with_roster=True)
+    except awpy3_parser.AwpyVersionError:
+        raise
     except Exception:
         return "header_unreadable"
-    return awpy3_parser.quarantine_check(info)
+    return awpy3_parser.quarantine_check(info, allowed_tick_rates=allowed_tick_rates)
 
 
 def parse_one(path: Path, out_dir: Path, parser: Parser | None = None, force: bool = False,
-              header_fn: HeaderFn | None = None) -> dict:
+              header_fn: HeaderFn | None = None,
+              allowed_tick_rates=(awpy3_parser.EXPECTED_TICK_RATE,)) -> dict:
     """Parse and write one demo; never raises. Returns a result dict with
     status parsed | skipped | quarantined | failed. Quarantined: the header failed a
     P1.4.1 rule (`reason`), nothing was parsed or written."""
@@ -122,7 +126,7 @@ def parse_one(path: Path, out_dir: Path, parser: Parser | None = None, force: bo
     key = match_key(path)
     if not force and is_parsed(out_dir, key):
         return {"match_key": key, "status": "skipped"}
-    reason = quarantine_reason(path, header_fn)
+    reason = quarantine_reason(path, header_fn, allowed_tick_rates)
     if reason is not None:
         return {"match_key": key, "status": "quarantined", "reason": reason, "path": str(path)}
     parser = parser or awpy3_parser.parse

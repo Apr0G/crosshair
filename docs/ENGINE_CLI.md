@@ -159,6 +159,64 @@ Prints one JSON result line per demo on stdout. Exit 1 when any demo failed (a
 quarantined demo is not a failure); 2 when the path is missing or (directory) free
 space is below 20 GB.
 
+### Assignment export (event records)
+
+After parsing demos, create a single event-level CSV without training or running a
+prediction model:
+
+```
+python -m engine.assignment [--parsed-dir data/engine/parsed] [--out data/events.csv]
+```
+
+The export has one row per record in the parser's discrete-event tables (kills, damage,
+grenades, smokes, infernos, flashes, bomb events, weapon fire, footsteps and item events).
+It preserves each source table's fields and adds `match_key`, `map`, `source_table`,
+`event_type`, `event_tick`, `round_num`, and observed round context (`winner_side`,
+`ct_won`, `round_duration_s`) when available. It excludes per-tick state samples and
+round descriptor rows, which remain in the raw Parquet source tables. Event rows in the
+same round are dependent; aggregate them to the round level for round-outcome or duration
+models and keep matches together in resampling. This command does not read or write
+predicted probabilities, action scores, or model reports.
+
+For a quick single-match pipeline smoke run, the dedicated downloader chooses a
+random FACEIT CS2 lobby where all ten players are level 5+ and the lobby spans no more
+than 3 levels. It reads `FACEIT_API_KEY` from `.env`, downloads through the Data and Downloads
+APIs, parses the demo, and exports only observed event data:
+
+```
+.venv\Scripts\python.exe -m engine.faceit_assignment [--region EU] [--seed N]
+```
+
+Pass `--games 5` to collect five parsed matches; the downloader searches extra
+eligible candidates to replace demos that cannot be downloaded or parsed.
+
+For ongoing assignment data collection, use the compact round-state collector instead:
+
+```
+.venv\Scripts\python.exe -m engine.faceit_state_collector
+```
+
+It samples player states every 2.5 seconds from each round's freeze end, appends rows
+to `data/round_states/round_states.csv`, and removes each downloaded demo after
+sampling. It waits five minutes between matches to pace overnight downloads.
+Stop it by creating `data/round_states/STOP` or terminating its process.
+It does not write event rows or predictions. The regular engine model sampler remains
+unchanged.
+
+This assignment-only parser path accepts 64- and 128-tick CS2 demos. The normal engine
+parse/analyze path keeps its 128-tick quarantine rule; accepting a 64-tick demo here is
+for event extraction only and does not enable the prediction pipeline for it.
+
+Use the repository venv for this command and for `parse`; bare `python` may resolve to
+another installation. AWPy 2 does not implement the AWPy 3 parser interface and can
+appear to parse a demo while returning empty tables. The parser reports that version
+mismatch directly.
+
+The run reports its seed and creates the downloaded demo under
+`data/engine/demos/faceit_smoke_5plus/`, parsed Parquet tables under a seeded
+subdirectory, and `data/events.csv`. A FACEIT key needs Downloads API access for demo
+downloads.
+
 ### `build-states`
 
 Parsed match to `states/<map_version>/<yyyy-mm>/<match_key>.parquet` (P5.1 layout) with
